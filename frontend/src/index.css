@@ -1,0 +1,236 @@
+﻿@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: "Space Grotesk", system-ui, sans-serif;
+  color-scheme: dark;
+  --bg-core: #03060d;
+  --bg-mid: #0a1328;
+  --bg-edge: #102443;
+  --hazard-flood: rgba(14, 165, 233, 0.3);
+  --hazard-cyclone: rgba(59, 130, 246, 0.26);
+  --hazard-fire: rgba(249, 115, 22, 0.22);
+  --hazard-drought: rgba(234, 179, 8, 0.16);
+  --grid-line: rgba(148, 163, 184, 0.08);
+  --contour-line: rgba(125, 211, 252, 0.1);
+  --scan-line: rgba(34, 211, 238, 0.2);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  position: relative;
+  overflow-x: hidden;
+  background-color: var(--bg-core);
+  background-image: radial-gradient(circle at 16% 18%, var(--hazard-cyclone) 0%, transparent 35%),
+    radial-gradient(circle at 80% 20%, var(--hazard-flood) 0%, transparent 32%),
+    radial-gradient(circle at 86% 82%, var(--hazard-fire) 0%, transparent 36%),
+    radial-gradient(circle at 14% 86%, var(--hazard-drought) 0%, transparent 34%),
+    linear-gradient(148deg, var(--bg-core) 0%, var(--bg-mid) 46%, var(--bg-edge) 100%);
+  background-attachment: fixed;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+}
+
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+body::before {
+  background-image: repeating-linear-gradient(
+      0deg,
+      var(--grid-line) 0px,
+      var(--grid-line) 1px,
+      transparent 1px,
+      transparent 90px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      var(--grid-line) 0px,
+      var(--grid-line) 1px,
+      transparent 1px,
+      transparent 90px
+    ),
+    repeating-radial-gradient(
+      circle at 18% 16%,
+      var(--contour-line) 0px,
+      var(--contour-line) 1px,
+      transparent 1px,
+      transparent 20px
+    ),
+    linear-gradient(112deg, transparent 0%, rgba(248, 113, 113, 0.12) 46%, transparent 52%),
+    linear-gradient(292deg, transparent 0%, rgba(14, 165, 233, 0.12) 48%, transparent 54%);
+  opacity: 0.48;
+  animation: contourShift 24s linear infinite;
+}
+
+body::after {
+  inset: -14vmax;
+  background-image: conic-gradient(
+      from 0deg at 78% 22%,
+      rgba(56, 189, 248, 0.38) 0deg,
+      rgba(56, 189, 248, 0.08) 28deg,
+      rgba(56, 189, 248, 0) 70deg,
+      rgba(56, 189, 248, 0) 360deg
+    ),
+    radial-gradient(circle at 78% 22%, rgba(125, 211, 252, 0.16) 0%, transparent 26%),
+    radial-gradient(circle at 78% 22%, rgba(56, 189, 248, 0.08) 0%, transparent 44%),
+    repeating-linear-gradient(
+      180deg,
+      transparent 0px,
+      transparent 5px,
+      rgba(125, 211, 252, 0.025) 5px,
+      rgba(125, 211, 252, 0.025) 6px
+    );
+  opacity: 0.58;
+  transform-origin: 78% 22%;
+  animation: radarSweep 12s linear infinite, pulseBloom 6s ease-in-out infinite;
+}
+
+.glass {
+  background: linear-gradient(135deg, rgba(14, 23, 45, 0.6), rgba(7, 11, 22, 0.5));
+  border: 1px solid rgba(46, 231, 255, 0.18);
+  box-shadow: 0 10px 35px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(16px);
+}
+
+.glow-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(46, 231, 255, 0.6), transparent);
+}
+
+.section-title {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  color: rgba(139, 213, 255, 0.8);
+}
+
+.fade-in {
+  animation: fadeIn 0.7s ease-out both;
+}
+
+.status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 1.5rem;
+  background: rgba(6, 10, 18, 0.8);
+  border-bottom: 1px solid rgba(46, 231, 255, 0.15);
+  font-size: 0.75rem;
+  color: rgba(139, 213, 255, 0.8);
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+}
+
+.nav-link {
+  position: relative;
+  padding-bottom: 0.25rem;
+  transition: color 0.2s ease;
+}
+
+.nav-link:hover {
+  color: #ffffff;
+}
+
+.nav-link-active {
+  color: #8bd5ff;
+}
+
+.nav-link-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, #2ee7ff, #3b82f6);
+}
+
+.map-panel {
+  border-radius: 1.5rem;
+  padding: 1.5rem;
+  background: linear-gradient(135deg, rgba(6, 15, 35, 0.8), rgba(10, 20, 40, 0.65));
+  border: 1px solid rgba(59, 130, 246, 0.2);
+  min-height: 16rem;
+}
+
+.map-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+@keyframes contourShift {
+  0% {
+    background-position: 0 0, 0 0, 0 0, 0 0, 0 0;
+  }
+  100% {
+    background-position: 0 90px, 90px 0, 44px 20px, 110px 0, -110px 0;
+  }
+}
+
+@keyframes radarSweep {
+  0% {
+    transform: rotate(0deg);
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.58;
+  }
+  100% {
+    transform: rotate(360deg);
+    opacity: 0.42;
+  }
+}
+
+@keyframes pulseBloom {
+  0% {
+    filter: saturate(95%) brightness(95%);
+  }
+  50% {
+    filter: saturate(115%) brightness(108%);
+  }
+  100% {
+    filter: saturate(95%) brightness(95%);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 768px) {
+  body::before {
+    opacity: 0.34;
+  }
+
+  body::after {
+    opacity: 0.36;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::before,
+  body::after {
+    animation: none;
+  }
+}
