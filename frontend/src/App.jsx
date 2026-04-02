@@ -24,6 +24,7 @@ import {
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const OPENWEATHER_KEY = import.meta.env.VITE_OPENWEATHER_API_KEY || "";
 const AUTO_WA_COOLDOWN_MS = 5 * 60 * 1000;
+const LAST_DEVICE_COORDS_KEY = "sentinelLastDeviceCoords";
 
 const riverLabels = ["low", "medium", "high"];
 
@@ -114,6 +115,64 @@ const responseTeams = [
     description: "Unified coordination dashboard for state agencies and NGOs."
   }
 ];
+
+const emergencyKitBase = [
+  "Drinking water (3 days)",
+  "Non-perishable food (3 days)",
+  "Flashlight and batteries",
+  "First aid kit and medicines",
+  "Power bank and charging cable",
+  "ID copies and emergency cash"
+];
+
+const emergencyKitByDisaster = {
+  Flood: ["Waterproof bag", "Rubber boots", "Life jacket", "Portable radio"],
+  Cyclone: ["Helmet", "Whistle", "Tarpaulin sheet", "Battery radio"],
+  Wildfire: ["N95 masks", "Safety goggles", "Fire blanket", "Long-sleeve clothing"],
+  Earthquake: ["Sturdy shoes", "Emergency whistle", "Dust masks", "Gloves"],
+  Drought: ["Water storage cans", "ORS packets", "Sun hats", "Water purifier tablets"]
+};
+
+const highRiskKitExtras = ["Emergency contact list", "Child care essentials", "Backup SIM card"];
+
+const getEmergencyKit = (disasterType, risk) => {
+  const specific = emergencyKitByDisaster[disasterType] || [];
+  const merged = [
+    ...emergencyKitBase,
+    ...specific,
+    ...(risk === "HIGH" ? highRiskKitExtras : [])
+  ];
+  return merged.filter((item, index) => merged.indexOf(item) === index);
+};
+
+const buildAssistantGuidance = (
+  question,
+  { risk = "LOW", disasterType = "Flood", locationLabel = "Current location", userName = "User" }
+) => {
+  const input = question.toLowerCase();
+  const riskLine = `Current risk is ${risk} for ${disasterType} in ${locationLabel}.`;
+
+  if (input.includes("evac") || input.includes("leave") || input.includes("route")) {
+    return `${riskLine} Follow official evacuation routes, move with essentials only, and avoid low-lying roads. Keep family members together and share your live location with one trusted contact.`;
+  }
+  if (input.includes("kit") || input.includes("bag") || input.includes("pack")) {
+    return `${riskLine} Start with water, food, torch, medicines, and ID copies. Add ${disasterType.toLowerCase()}-specific items from the Emergency Kit panel and keep one small grab-bag ready near your exit door.`;
+  }
+  if (input.includes("safe") || input.includes("now") || input.includes("do")) {
+    if (risk === "HIGH") {
+      return `${riskLine} Act now: shift to safer shelter, charge phones, keep emergency kit ready, and monitor alerts every 15 minutes.`;
+    }
+    if (risk === "MEDIUM") {
+      return `${riskLine} Stay prepared: review your response plan, keep transport and power backup ready, and avoid unnecessary travel in vulnerable zones.`;
+    }
+    return `${riskLine} You are in a safer window. Keep monitoring updates, keep emergency numbers handy, and maintain a ready kit.`;
+  }
+  if (input.includes("family") || input.includes("contact") || input.includes("children")) {
+    return `${riskLine} Set one family check-in point, one out-of-area emergency contact, and a simple message code (SAFE / NEED HELP / MOVING).`;
+  }
+
+  return `${riskLine} ${userName}, I recommend: 1) verify alerts and weather updates, 2) keep emergency kit near, 3) follow local authority guidance first.`;
+};
 
 const weatherSources = [
   {
@@ -232,18 +291,80 @@ const buildInitialRegionData = () => {
   }, {});
 };
 
-const fetchDeviceLocation = () =>
+const fetchLocationOnce = (options) =>
   new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      reject(new Error("Geolocation not supported"));
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(resolve, reject, {
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+
+const explainLocationError = (error) => {
+  if (!error) return "Unable to get current location.";
+  if (error.code === 1) {
+    return "Location permission denied. Allow location access for this site and retry.";
+  }
+  if (error.code === 2) {
+    return "Location unavailable. Turn on GPS and internet, then retry.";
+  }
+  if (error.code === 3) {
+    return "Location request timed out. Retry once in open sky for better GPS lock.";
+  }
+  return error.message || "Unable to get current location.";
+};
+
+const readCachedDeviceCoords = () => {
+  try {
+    const cached = localStorage.getItem(LAST_DEVICE_COORDS_KEY);
+    if (!cached) return null;
+    const parsed = JSON.parse(cached);
+    const lat = Number(parsed?.lat);
+    const lon = Number(parsed?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    return { lat, lon, label: "Last Known Device Location" };
+  } catch (error) {
+    return null;
+  }
+};
+
+const persistDeviceCoords = (coords) => {
+  try {
+    localStorage.setItem(
+      LAST_DEVICE_COORDS_KEY,
+      JSON.stringify({ lat: coords.lat, lon: coords.lon, ts: Date.now() })
+    );
+  } catch (error) {
+    // Ignore storage write failures in private/incognito contexts.
+  }
+};
+
+const fetchDeviceLocation = async () => {
+  if (!navigator.geolocation) {
+    throw new Error("Geolocation is not supported on this device/browser.");
+  }
+
+  if (
+    !window.isSecureContext &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1"
+  ) {
+    throw new Error("Current location needs HTTPS (or localhost).");
+  }
+
+  try {
+    return await fetchLocationOnce({
       enableHighAccuracy: true,
-      timeout: 15000,
+      timeout: 12000,
       maximumAge: 0
     });
-  });
+  } catch (firstError) {
+    if (firstError?.code === 1) {
+      throw firstError;
+    }
+    return fetchLocationOnce({
+      enableHighAccuracy: false,
+      timeout: 10000,
+      maximumAge: 5 * 60 * 1000
+    });
+  }
+};
 
 const getCoordsForMode = async (mode, manualChoice) => {
   if (mode === "manual" && manualChoice) {
@@ -260,17 +381,27 @@ const getCoordsForMode = async (mode, manualChoice) => {
 
   try {
     const position = await fetchDeviceLocation();
+    const liveCoords = {
+      lat: position.coords.latitude,
+      lon: position.coords.longitude,
+      label: "Device Location"
+    };
+    persistDeviceCoords(liveCoords);
     return {
-      coords: {
-        lat: position.coords.latitude,
-        lon: position.coords.longitude,
-        label: "Device Location"
-      },
+      coords: liveCoords,
       source: "device",
       notice: "Using device GPS."
     };
   } catch (error) {
-    throw new Error("Location permission is required for current location.");
+    const cachedCoords = readCachedDeviceCoords();
+    if (cachedCoords) {
+      return {
+        coords: cachedCoords,
+        source: "device-cache",
+        notice: "Live GPS unavailable. Using last known device location."
+      };
+    }
+    throw new Error(explainLocationError(error));
   }
 };
 
@@ -353,6 +484,7 @@ function Shell({ offline }) {
     { to: "/data-sources", label: "Data Sources" },
     { to: "/dashboard", label: "Live Dashboard" },
     { to: "/prediction-lab", label: "Prediction Lab" },
+    { to: "/assistant", label: "Assistant" },
     { to: "/alerts", label: "Alerts" },
     { to: "/about", label: "About" },
     { to: "/login", label: "Profile" }
@@ -459,6 +591,12 @@ function HomePage({ offline }) {
               className="rounded-full border border-ice/40 px-6 py-3 text-sm font-semibold text-ice"
             >
               View OpenWeather Data
+            </NavLink>
+            <NavLink
+              to="/assistant"
+              className="rounded-full border border-ice/40 px-6 py-3 text-sm font-semibold text-ice"
+            >
+              AI Assistant & Kit
             </NavLink>
             <button className="rounded-full border border-ice/40 px-6 py-3 text-sm font-semibold text-ice">
               SOS Emergency Button
@@ -912,7 +1050,8 @@ function DashboardPage({
   );
 }
 
-function AlertsPage({ alertLog, smsNumber, onSmsSend, smsMessage, onEditProfile }) {
+function AlertsPage({ alertLog, smsNumber, onSmsSend, smsMessage }) {
+  const navigate = useNavigate();
   return (
     <section className="mx-auto max-w-6xl px-6 pb-16 pt-10">
       <div className="mb-8">
@@ -981,7 +1120,7 @@ function AlertsPage({ alertLog, smsNumber, onSmsSend, smsMessage, onEditProfile 
             {smsNumber || "No phone number on file"}
           </div>
           <button
-            onClick={onEditProfile}
+            onClick={() => navigate("/login")}
             className="mt-3 w-full rounded-xl border border-ice/30 px-3 py-2 text-sm text-ice hover:border-glow/60"
           >
             Edit Profile
@@ -1352,6 +1491,202 @@ function PredictionLabPage({
   );
 }
 
+function AssistantPage({ simulation, livePrediction, locationLabel, userProfile, onRunForecast }) {
+  const activeRisk = simulation?.risk || livePrediction?.risk || "LOW";
+  const activeDisaster = simulation?.disasterType || livePrediction?.disasterType || "Flood";
+  const kitItems = useMemo(
+    () => getEmergencyKit(activeDisaster, activeRisk),
+    [activeDisaster, activeRisk]
+  );
+  const [checkedKit, setCheckedKit] = useState({});
+  const [draft, setDraft] = useState("");
+  const [messages, setMessages] = useState(() => [
+    {
+      role: "assistant",
+      text: `Hello ${userProfile?.name || "Responder"}. I am Sentinel Guide. Ask me anything about safety, evacuation, or preparedness.`
+    }
+  ]);
+
+  const packedCount = kitItems.reduce((count, item) => count + (checkedKit[item] ? 1 : 0), 0);
+  const quickPrompts = [
+    "What should I do now?",
+    "Give me evacuation guidance",
+    "What should be in my emergency kit?",
+    "How should my family communicate during emergency?"
+  ];
+
+  const actionSteps = useMemo(() => {
+    if (activeDisaster === "Flood") {
+      return ["Move to higher ground", "Avoid waterlogged roads", "Switch off main power supply"];
+    }
+    if (activeDisaster === "Cyclone") {
+      return ["Stay indoors away from glass", "Secure loose outdoor items", "Track official wind alerts"];
+    }
+    if (activeDisaster === "Wildfire") {
+      return ["Seal windows and vents", "Use mask and eye protection", "Keep evacuation route clear"];
+    }
+    if (activeDisaster === "Earthquake") {
+      return ["Drop, Cover, and Hold", "Move away from buildings after shaking", "Check gas and electric lines"];
+    }
+    return ["Conserve water strictly", "Avoid daytime heat exposure", "Store clean drinking water"];
+  }, [activeDisaster]);
+
+  useEffect(() => {
+    setCheckedKit({});
+    setMessages((prev) => [
+      ...prev.slice(-5),
+      {
+        role: "assistant",
+        text: `Risk update detected: ${activeRisk} ${activeDisaster} risk near ${locationLabel}.`
+      }
+    ]);
+  }, [activeRisk, activeDisaster, locationLabel]);
+
+  const sendMessage = (rawText) => {
+    const text = String(rawText || "").trim();
+    if (!text) return;
+    setMessages((prev) => [...prev, { role: "user", text }]);
+    const reply = buildAssistantGuidance(text, {
+      risk: activeRisk,
+      disasterType: activeDisaster,
+      locationLabel,
+      userName: userProfile?.name
+    });
+    setMessages((prev) => [...prev, { role: "assistant", text: reply }]);
+    setDraft("");
+  };
+
+  return (
+    <section className="mx-auto max-w-6xl px-6 pb-16 pt-10">
+      <div className="mb-8">
+        <p className="section-title">AI Guidance Console</p>
+        <h2 className="text-3xl font-semibold">Assistant & Emergency Kit</h2>
+        <p className="mt-2 text-sm text-slate-400">
+          Smart preparedness guidance based on live risk and disaster type.
+        </p>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
+        <div className="glass rounded-3xl p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <p className="section-title">Sentinel Assistant</p>
+            <span className="rounded-full border border-ice/30 px-3 py-1 text-xs text-ice">
+              {activeDisaster} • {activeRisk}
+            </span>
+          </div>
+
+          <div className="h-72 space-y-3 overflow-y-auto rounded-2xl border border-ice/20 bg-abyss/60 p-4">
+            {messages.map((message, index) => (
+              <div
+                key={`${message.role}-${index}`}
+                className={`rounded-xl px-3 py-2 text-sm ${
+                  message.role === "assistant"
+                    ? "border border-ice/20 bg-sky-500/10 text-slate-200"
+                    : "border border-cyan-300/30 bg-cyan-500/20 text-white"
+                }`}
+              >
+                {message.text}
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-4 flex gap-2">
+            <input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") sendMessage(draft);
+              }}
+              className="w-full rounded-xl border border-ice/20 bg-abyss/60 px-3 py-2 text-sm text-white focus:border-glow focus:outline-none"
+              placeholder="Ask: Is evacuation needed now?"
+            />
+            <button
+              onClick={() => sendMessage(draft)}
+              className="rounded-xl bg-glow px-4 py-2 text-sm font-semibold text-midnight"
+            >
+              Ask
+            </button>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {quickPrompts.map((prompt) => (
+              <button
+                key={prompt}
+                onClick={() => sendMessage(prompt)}
+                className="rounded-full border border-ice/20 px-3 py-1 text-xs text-slate-300 hover:border-glow/40 hover:text-ice"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={onRunForecast}
+            className="mt-5 rounded-xl border border-ice/30 px-4 py-2 text-sm font-semibold text-ice hover:border-glow/40"
+          >
+            Refresh Forecast Context
+          </button>
+        </div>
+
+        <div className="space-y-6">
+          <div className="glass rounded-3xl p-6">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="section-title">Emergency Kit</p>
+              <span className="text-xs text-slate-300">
+                Packed {packedCount}/{kitItems.length}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800">
+              <div
+                className="h-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500"
+                style={{ width: `${Math.round((packedCount / kitItems.length) * 100)}%` }}
+              />
+            </div>
+            <div className="mt-4 space-y-2">
+              {kitItems.map((item) => (
+                <label
+                  key={item}
+                  className="flex cursor-pointer items-center gap-3 rounded-xl border border-ice/15 bg-abyss/50 px-3 py-2 text-sm text-slate-200"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(checkedKit[item])}
+                    onChange={() =>
+                      setCheckedKit((prev) => ({
+                        ...prev,
+                        [item]: !prev[item]
+                      }))
+                    }
+                    className="h-4 w-4 accent-cyan-400"
+                  />
+                  <span>{item}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="glass rounded-3xl p-6">
+            <p className="section-title">Immediate Playbook</p>
+            <h3 className="mt-2 text-xl font-semibold">
+              {activeDisaster} Response ({activeRisk})
+            </h3>
+            <div className="mt-4 space-y-2">
+              {actionSteps.map((step) => (
+                <div
+                  key={step}
+                  className="rounded-xl border border-ice/20 bg-abyss/60 px-3 py-2 text-sm text-slate-200"
+                >
+                  {step}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function AboutPage() {
   return (
     <section className="mx-auto max-w-6xl px-6 pb-16 pt-10">
@@ -1658,7 +1993,7 @@ export default function App() {
       setWeatherStatus("error");
       setLocationSource("error");
       setLocationNotice(error?.message || "Weather API unavailable.");
-      setLocationLabel(fallbackCoords.label);
+      setLocationLabel((prev) => prev || fallbackCoords.label);
       setSimulation((prev) => ({ ...prev, source: "Weather API Error" }));
       setOffline(false);
     }
@@ -1739,7 +2074,6 @@ export default function App() {
                 smsNumber={smsNumber}
                 onSmsSend={handleSmsSend}
                 smsMessage={smsMessage}
-                onEditProfile={() => window.location.assign("/login")}
               />
             }
           />
@@ -1763,6 +2097,18 @@ export default function App() {
                 locationNotice={locationNotice}
                 onUseCurrentLocation={() => handlePredict({ mode: "auto" })}
                 onPredict={handlePredict}
+              />
+            }
+          />
+          <Route
+            path="/assistant"
+            element={
+              <AssistantPage
+                simulation={simulation}
+                livePrediction={livePrediction}
+                locationLabel={locationLabel}
+                userProfile={userProfile}
+                onRunForecast={() => handlePredict({ mode: locationMode, manualId: manualLocationId })}
               />
             }
           />
